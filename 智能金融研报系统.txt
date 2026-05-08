@@ -1,0 +1,318 @@
+"""
+FinReport Studio - 多Agent协作金融研报生成原型
+核心展示：意图解析 → 数据采集 → 长链推理分析 → 合规审查 → 报告合成
+包含了分析Agent与合规Agent之间的多轮修正闭环。
+"""
+
+import json
+from typing import Dict, List, Tuple, Any
+from dataclasses import dataclass, field
+from enum import Enum
+import time
+
+# ==================== 模拟数据与工具函数 ====================
+
+def mock_llm(prompt: str, role: str = "assistant") -> str:
+    """模拟大语言模型回复，实际使用时替换为 API 调用"""
+    # 为演示特定场景预定义输出
+    if "意图解析" in prompt:
+        return """{
+            "topic": "全球半导体供应链重构",
+            "data_needs": ["全球半导体产值分布", "各国政策公告", "主要公司财报", "地缘政治事件"],
+            "analysis_dims": ["宏观格局", "产业链转移", "库存周期", "重点标的"],
+            "compliance_focus": ["数据来源可溯", "禁用预测性结论", "风险声明完整"]
+        }"""
+    elif "数据采集" in prompt:
+        return """{
+            "宏观指标": {"全球半导体市场增速": "8.2%", "地缘政治风险指数": "7.5/10"},
+            "产业链动态": {"东南亚新建晶圆厂数量": 12, "设备交期延长": "2.3个月"},
+            "公司样本": [{"名称": "A公司", "营收增速": "-5%", "库存周转天数": 95}],
+            "政策": ["美国芯片法案补贴到账", "欧盟提出本土产能目标"]
+        }"""
+    elif "长链推理" in prompt:
+        return """推理过程：
+        步骤1: 宏观压力传导——地缘政治风险指数上升至7.5，导致全球供应链重构压力加大。
+        步骤2: 产能转移——东南亚新建晶圆厂数量激增，反映制造端“去中心化”。
+        步骤3: 库存信号——A公司库存周转天数升至95天，高于行业均值78天，显示下游需求疲软。
+        步骤4: 投资逻辑——封装测试环节可能因产能过剩导致利润承压，建议关注设备与材料环节。
+        结论草稿：半导体供应链正经历“区域化重构”，封装环节面临短期过剩风险，设备/材料具备结构性机会。"""
+    elif "合规审查" in prompt:
+        # 第一次审查返回问题，第二次返回通过（见审查Agent逻辑）
+        pass
+    return "模拟回复"
+
+
+def mock_fetch_data(source: str) -> Dict:
+    """模拟外部数据源调用"""
+    return {
+        "Bloomberg": {"TSMC产能利用率": "78%", "ASE营收": "同比-3.2%"},
+        "Wind": {"半导体板块估值": "历史60%分位"},
+        "新闻API": {"最新事件": "日本新设半导体出口限制"}
+    }.get(source, {})
+
+
+# ==================== Agent 定义 ====================
+
+class AgentRole(Enum):
+    INTENTION = "意图解析Agent"
+    DATA = "数据采集Agent"
+    ANALYST = "长链推理分析Agent"
+    COMPLIANCE = "合规审查Agent"
+    PUBLISHER = "报告合成Agent"
+
+
+@dataclass
+class Message:
+    """多Agent间传递的消息"""
+    sender: str
+    receiver: str
+    content: Any
+    msg_type: str  # task, data, analysis, review, feedback, final
+
+
+class BaseAgent:
+    """Agent基类"""
+    def __init__(self, name: str, role: AgentRole):
+        self.name = name
+        self.role = role
+        self.inbox: List[Message] = []
+        self.outbox: List[Message] = []  # 简化：消息直接通过中央调度传递
+
+    def receive(self, msg: Message):
+        self.inbox.append(msg)
+
+    def process(self) -> List[Message]:
+        """子类实现具体处理逻辑，返回要发送的消息列表"""
+        raise NotImplementedError
+
+
+class IntentionAgent(BaseAgent):
+    """意图解析Agent：将用户自然语言分解为结构化任务"""
+    def __init__(self):
+        super().__init__("IntentionAgent", AgentRole.INTENTION)
+
+    def process(self) -> List[Message]:
+        for msg in self.inbox:
+            if msg.msg_type == "task":
+                user_query = msg.content
+                print(f"\n[{self.name}] 收到任务：{user_query}")
+                # 调用LLM解析意图
+                plan_str = mock_llm(f"意图解析 {user_query}")
+                plan = json.loads(plan_str)
+                print(f"[{self.name}] 生成大纲：{plan['topic']}")
+                # 发送数据需求给数据Agent，发送分析维度给分析Agent
+                data_msg = Message(
+                    sender=self.name,
+                    receiver="DataAgent",
+                    content=plan["data_needs"],
+                    msg_type="data_request"
+                )
+                analysis_msg = Message(
+                    sender=self.name,
+                    receiver="AnalystAgent",
+                    content={"topic": plan["topic"], "dims": plan["analysis_dims"]},
+                    msg_type="analysis_plan"
+                )
+                compliance_msg = Message(
+                    sender=self.name,
+                    receiver="ComplianceAgent",
+                    content=plan["compliance_focus"],
+                    msg_type="compliance_rules"
+                )
+                return [data_msg, analysis_msg, compliance_msg]
+        return []
+
+
+class DataAgent(BaseAgent):
+    """数据采集Agent集群（简化为单Agent并行模拟）"""
+    def __init__(self):
+        super().__init__("DataAgent", AgentRole.DATA)
+
+    def process(self) -> List[Message]:
+        for msg in self.inbox:
+            if msg.msg_type == "data_request":
+                needs = msg.content
+                print(f"\n[{self.name}] 开始采集数据：{needs}")
+                # 模拟从多个数据源并行采集
+                all_data = {}
+                for source in ["Bloomberg", "Wind", "新闻API"]:
+                    all_data.update(mock_fetch_data(source))
+                # 也可调用LLM整合结构化数据
+                structured = mock_llm(f"数据采集 {needs} 基于 {all_data}")
+                print(f"[{self.name}] 数据采集完成，结构化为JSON")
+                # 发送给分析Agent
+                return [Message(
+                    sender=self.name,
+                    receiver="AnalystAgent",
+                    content=structured,  # 在真实场景中应为解析后的JSON
+                    msg_type="data"
+                )]
+        return []
+
+
+class AnalystAgent(BaseAgent):
+    """长链推理分析Agent，支持与合规Agent的多轮修正交互"""
+    def __init__(self):
+        super().__init__("AnalystAgent", AgentRole.ANALYST)
+        self.analysis_plan = None
+        self.data = None
+        self.draft_report = ""
+        self.iteration = 0
+
+    def process(self) -> List[Message]:
+        output = []
+        for msg in self.inbox:
+            if msg.msg_type == "analysis_plan":
+                self.analysis_plan = msg.content
+                print(f"\n[{self.name}] 收到分析计划：{self.analysis_plan['topic']}")
+            elif msg.msg_type == "data":
+                self.data = msg.content
+                print(f"[{self.name}] 收到数据，准备推理")
+                # 当计划与数据都准备好时执行长链推理
+                if self.analysis_plan and self.data:
+                    output.extend(self._run_reasoning())
+            elif msg.msg_type == "feedback":
+                # 来自合规Agent的修正反馈
+                print(f"[{self.name}] 收到合规反馈，开始第 {self.iteration+1} 轮修正推理...")
+                self.iteration += 1
+                output.extend(self._run_reasoning(correction=True))
+        return output
+
+    def _run_reasoning(self, correction: bool = False) -> List[Message]:
+        """执行长链推理，并生成分析草稿"""
+        if correction:
+            prompt = f"长链推理修正 基于: {self.data} 和上一次反馈"
+        else:
+            prompt = f"长链推理 主题:{self.analysis_plan['topic']} 数据:{self.data}"
+        
+        # 调用LLM进行思维链推理
+        reasoning_output = mock_llm(prompt, role="analyst")
+        self.draft_report = reasoning_output
+        print(f"[{self.name}] 长链推理结果:\n{self.draft_report}")
+        
+        # 将草稿发送给合规Agent审查
+        review_msg = Message(
+            sender=self.name,
+            receiver="ComplianceAgent",
+            content=self.draft_report,
+            msg_type="analysis_draft"
+        )
+        return [review_msg]
+
+
+class ComplianceAgent(BaseAgent):
+    """合规审查与事实校验Agent，触发多轮修正"""
+    def __init__(self, max_rounds=3):
+        super().__init__("ComplianceAgent", AgentRole.COMPLIANCE)
+        self.rules = None
+        self.round = 0
+        self.max_rounds = max_rounds
+
+    def process(self) -> List[Message]:
+        output = []
+        for msg in self.inbox:
+            if msg.msg_type == "compliance_rules":
+                self.rules = msg.content
+                print(f"\n[{self.name}] 合规规则已设置：{self.rules}")
+            elif msg.msg_type == "analysis_draft":
+                self.round += 1
+                draft = msg.content
+                print(f"[{self.name}] 第 {self.round} 轮合规审查...")
+                # 模拟合规检查：这里预设第1轮发现问题，第2轮通过
+                if self.round < 2:
+                    issues = ["发现风险：库存天数推断缺少直接数据支撑，需补充数据来源",
+                              "合规问题：结论中使用了‘建议关注’，需改为客观陈述"]
+                    print(f"[{self.name}] 发现 {len(issues)} 个问题：")
+                    for i, issue in enumerate(issues, 1):
+                        print(f"  - {issue}")
+                    # 将反馈发回分析Agent修正
+                    feedback_msg = Message(
+                        sender=self.name,
+                        receiver="AnalystAgent",
+                        content={"issues": issues, "original_draft": draft},
+                        msg_type="feedback"
+                    )
+                    output.append(feedback_msg)
+                else:
+                    print(f"[{self.name}] 审查通过，无合规问题。")
+                    # 通过后发送给报告合成Agent
+                    output.append(Message(
+                        sender=self.name,
+                        receiver="PublisherAgent",
+                        content=draft,
+                        msg_type="approved_draft"
+                    ))
+        return output
+
+
+class PublisherAgent(BaseAgent):
+    """报告合成与发布Agent"""
+    def __init__(self):
+        super().__init__("PublisherAgent", AgentRole.PUBLISHER)
+
+    def process(self) -> List[Message]:
+        for msg in self.inbox:
+            if msg.msg_type == "approved_draft":
+                final_report = self._assemble_report(msg.content)
+                print(f"\n[{self.name}] 最终报告生成完成：\n{final_report}")
+                # 写入文件
+                with open("final_report.txt", "w", encoding="utf-8") as f:
+                    f.write(final_report)
+                print(f"[{self.name}] 报告已保存至 final_report.txt")
+                return []
+        return []
+
+    def _assemble_report(self, draft: str) -> str:
+        """模拟LaTeX/PDF合成，增加目录、声明等"""
+        header = "="*60 + "\n"
+        header += "FinReport Studio 智能研报\n"
+        header += "主题：全球半导体供应链重构周报\n"
+        header += "生成时间：" + time.strftime("%Y-%m-%d %H:%M:%S") + "\n"
+        header += "="*60 + "\n\n"
+        footer = "\n\n" + "-"*40 + "\n"
+        footer += "【风险声明】本报告由AI辅助生成，已通过合规校验，仅供参考。\n"
+        return header + draft + footer
+
+
+# ==================== 中央调度器 ====================
+
+class MultiAgentOrchestrator:
+    """协调多Agent通信与执行顺序"""
+    def __init__(self):
+        self.agents = {
+            "IntentionAgent": IntentionAgent(),
+            "DataAgent": DataAgent(),
+            "AnalystAgent": AnalystAgent(),
+            "ComplianceAgent": ComplianceAgent(),
+            "PublisherAgent": PublisherAgent()
+        }
+        self.message_queue: List[Message] = []
+
+    def run(self, user_query: str):
+        # 启动：将用户请求发给意图Agent
+        self.message_queue.append(Message(
+            sender="User",
+            receiver="IntentionAgent",
+            content=user_query,
+            msg_type="task"
+        ))
+
+        # 循环处理消息，直到队列为空且所有Agent不再产生新消息
+        while self.message_queue:
+            msg = self.message_queue.pop(0)
+            agent = self.agents.get(msg.receiver)
+            if agent:
+                agent.receive(msg)
+                new_msgs = agent.process()
+                self.message_queue.extend(new_msgs)
+            else:
+                print(f"警告：未找到Agent {msg.receiver}")
+        print("\n====== 全部流程结束 ======")
+
+
+# ==================== 运行示例 ====================
+if __name__ == "__main__":
+    orchestrator = MultiAgentOrchestrator()
+    user_input = "请撰写一篇关于全球半导体供应链重构的周报，重点关注产能转移与库存风险。"
+    print("用户输入：", user_input)
+    orchestrator.run(user_input)
